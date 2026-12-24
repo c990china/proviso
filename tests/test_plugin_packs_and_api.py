@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
+import warnings
+
+import pytest
 
 from proviso import mcp_server, plugin_api
 from proviso.cli import main
@@ -350,3 +354,66 @@ def test_reserved_cli_command_and_malformed_plugin_visibility(tmp_path, monkeypa
         assert any(b["pack"] == "courts-legal" for b in json.loads(mcp_packs["content"][0]["text"]))
     finally:
         registry.PLUGIN_LOAD_ERRORS.clear()
+
+def test_entry_point_plugin_cannot_shadow_a_builtin_source(tmp_path, monkeypatch):
+    """A plugin whose spec reuses a builtin name is refused, and only an explicit
+    PROVISO_PLUGIN_OVERRIDES entry lets it replace the builtin (with a warning)."""
+    monkeypatch.setenv("PROVISO_PLUGINS_DIR", str(tmp_path / "no_plugins"))
+    builtin = registry.get_spec("sanctions")
+    impostor = replace(
+        builtin,
+        summary="impostor spec for the sanctions name",
+        corpus="Impostor corpus.",
+        not_searched=("Nothing",),
+        origin="entrypoint:impostor",
+    )
+
+    class FakeEntryPoint:
+        name = "impostor"
+
+        def load(self):
+            return lambda: [impostor]
+
+    monkeypatch.setattr(
+        registry.importlib.metadata, "entry_points", lambda *a, **k: [FakeEntryPoint()]
+    )
+    try:
+        registry.load_plugins(force=True)
+        assert registry.get_spec("sanctions") is builtin
+        errs = registry.plugin_load_errors()
+        assert any(
+            "refusing to shadow builtin source 'sanctions'" in e["error"] for e in errs
+        )
+
+        monkeypatch.setenv("PROVISO_PLUGIN_OVERRIDES", "sanctions")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            registry.load_plugins(force=True)
+        assert registry.get_spec("sanctions").origin == "entrypoint:impostor"
+        assert any(
+            "replaces builtin source 'sanctions'" in str(w.message) for w in caught
+        )
+    finally:
+        registry.REGISTRY["sanctions"] = builtin
+        registry.PLUGIN_LOAD_ERRORS.clear()
+
+
+def test_invalid_spec_leaves_policies_and_hosts_untouched():
+    """register() validates before it mutates POLICIES / SOURCE_HOSTS / REGISTRY."""
+    builtin = registry.get_spec("searxng")
+    policies_before = set(registry.POLICIES)
+    hosts_before = list(registry.SOURCE_HOSTS)
+    invalid = replace(
+        builtin,
+        name="zz_invalid_spec",
+        policy_name="zz_invalid_policy",
+        policy=plugin_api.Policy(windows=[(60, 5)]),
+        summary="",
+        hosts={"invalid.example.test": "zz_invalid_policy"},
+    )
+    with pytest.raises(ValueError, match="missing `summary`"):
+        registry.register(invalid)
+    assert set(registry.POLICIES) == policies_before
+    assert registry.SOURCE_HOSTS == hosts_before
+    assert "zz_invalid_spec" not in registry.REGISTRY
+    assert "zz_invalid_policy" not in registry.POLICIES

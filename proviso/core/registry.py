@@ -32,6 +32,7 @@ from pathlib import Path
 import tempfile
 import threading
 from typing import Any, Callable
+import warnings
 
 from .env import env_get, fold_alias
 from .limits import POLICIES, Policy, SOURCE_HOSTS
@@ -508,16 +509,16 @@ def validate_spec(spec: SourceSpec) -> list[str]:
 def register(spec: SourceSpec, *, validate: bool = True) -> SourceSpec:
     if spec.pack == "general" and spec.name in SOURCE_PACKS:
         spec = replace(spec, pack=SOURCE_PACKS[spec.name])
+    if validate:
+        errs = validate_spec(spec)
+        if errs:
+            raise ValueError(f"Invalid SourceSpec {spec.name!r}: {'; '.join(errs)}")
     if spec.policy is not None and spec.policy_name not in POLICIES:
         POLICIES[spec.policy_name] = spec.policy
     for host, bucket in (spec.hosts or {}).items():
         entry = (host.lower().strip(), "", bucket or spec.policy_name)
         if entry not in SOURCE_HOSTS:
             SOURCE_HOSTS.append(entry)
-    if validate:
-        errs = validate_spec(spec)
-        if errs:
-            raise ValueError(f"Invalid SourceSpec {spec.name!r}: {'; '.join(errs)}")
     REGISTRY[spec.name] = spec
     return spec
 
@@ -567,6 +568,20 @@ def plugins_dir(override: Path | str | None = None) -> Path:
     if env:
         return Path(env).expanduser()
     return Path.home() / ".proviso" / "plugins"
+
+
+def plugin_override_names() -> set[str]:
+    """Source names an operator explicitly allows entry-point plugins to replace.
+
+    Set `PROVISO_PLUGIN_OVERRIDES` to a comma-separated list of names (or to
+    `*`) to let an entry point replace a built-in, shipped-pack, manifest, or
+    other entry-point source of the same name. Everything else is refused so a
+    plugin cannot silently shadow a source by returning a `SourceSpec` whose
+    name matches one that is already registered.
+    """
+    raw = (env_get("PROVISO_PLUGIN_OVERRIDES") or "").strip()
+    return {part.strip() for part in raw.split(",") if part.strip()}
+
 
 
 def spec_from_manifest(raw: dict, *, origin: str = "manifest", default_pack: str = "custom",
@@ -743,6 +758,7 @@ def load_plugins(
             eps = importlib.metadata.entry_points(group="proviso.sources")
         except Exception:
             eps = ()
+        overrides = plugin_override_names()
         for ep in eps:
             err_key = f"entrypoint:{ep.name}"
             if ep.name in REGISTRY and not force:
@@ -754,6 +770,22 @@ def load_plugins(
                     specs = [specs]
                 for sp in (specs or []):
                     if isinstance(sp, SourceSpec):
+                        if not sp.origin.startswith("entrypoint:"):
+                            sp = replace(sp, origin=f"entrypoint:{ep.name}")
+                        existing = REGISTRY.get(sp.name)
+                        if existing is not None and existing.origin != sp.origin:
+                            if sp.name not in overrides and "*" not in overrides:
+                                PLUGIN_LOAD_ERRORS[f"{err_key}:{sp.name}"] = (
+                                    f"refusing to shadow {existing.origin} source {sp.name!r}; "
+                                    f"set PROVISO_PLUGIN_OVERRIDES={sp.name} to replace it"
+                                )
+                                continue
+                            warnings.warn(
+                                f"entry point {ep.name!r} replaces {existing.origin} "
+                                f"source {sp.name!r} (PROVISO_PLUGIN_OVERRIDES)",
+                                RuntimeWarning,
+                                stacklevel=2,
+                            )
                         register(sp)
                         loaded.append(sp)
                 PLUGIN_LOAD_ERRORS.pop(err_key, None)

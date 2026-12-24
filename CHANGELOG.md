@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- **Entry-point plugins can no longer silently shadow a registered source.** A plugin that returns a `SourceSpec` whose name is already registered (built-in, shipped pack, manifest, or another entry point) is refused and reported through `proviso doctor` and `plugin check`, instead of replacing the source with no signal. Set `PROVISO_PLUGIN_OVERRIDES` to a comma-separated list of names (or `*`) to allow a deliberate replacement, which emits a `RuntimeWarning` naming the replaced origin. (#65)
+- **`register()` validates before it mutates.** An invalid `SourceSpec` now raises `ValueError` without leaving the new policy name in `POLICIES` or its hosts in `SOURCE_HOSTS`. (#65)
+
 ## [0.2.0] - 2026-12-10
 
 ### Distribution

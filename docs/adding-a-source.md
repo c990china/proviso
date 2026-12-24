@@ -62,6 +62,8 @@ Use `run_source(...)` and `spec_bounds(...)` from `proviso.plugin_api` so cachin
 2. Return `RecognizedEmpty("<shape marker>")` when the upstream API confirms 0 matching rows.
 3. Explicitly declare `corpus`, non-empty `not_searched`, `exact_match_supported`, and `counts`.
 
+A plugin cannot take over a source name that is already registered: if an entry point returns a `SourceSpec` whose name matches a built-in, a shipped pack, a manifest, or another entry point, the spec is refused and the collision is listed by `proviso doctor` and `proviso plugin check`. To replace a source deliberately, name it in `PROVISO_PLUGIN_OVERRIDES` (comma-separated names, or `*`); the replacement then registers with a `RuntimeWarning` that names the origin it replaced.
+
 ## Conformance Audit (`plugin check`)
 
 Every registered source and plugin is tested offline against six epistemic contracts (plus optional `--live` network canary):
